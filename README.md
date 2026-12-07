@@ -25,6 +25,10 @@ Runs on the mini PC: **Home Assistant**, local voice (**Whisper, Piper, openWake
 | `env.example` | Your settings (time zone, media folder, voice model) |
 | `magicmirror-config.js` | Starting MagicMirror layout: clock, calendar, weather |
 | `get-nord-key.sh` | Fetches your NordVPN WireGuard key for gluetun |
+| `bash-aliases.sh` | Shell aliases (copied from `yelrambob/ubuntu` `.bash_aliases`) — `source` it |
+| `bash-functions.sh` | `lsn`/`cdn`/`pullgit`/`pushgit` helpers (from `.bash_functions`) — `source` it |
+| `bash-email.sh` | `email`/`emn`/`getmail` Gmail helpers (from `.bash_email`) — `source` it |
+| `bash-secrets.example.sh` | Template for the Gmail credentials the email helpers need (from `.bash_secrets.example`) |
 
 ## 1. Before you start
 
