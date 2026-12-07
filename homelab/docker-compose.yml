@@ -1,0 +1,203 @@
+# Home server stack - lives in /srv/homelab
+# Manage it from that folder:
+#   docker compose ps            see what's running
+#   docker compose logs -f NAME  watch a service's logs
+#   docker compose pull && docker compose up -d   update everything
+
+services:
+
+  # ---------------------------------------------------------------- Home Assistant
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    network_mode: host          # needed for device discovery on your network
+    privileged: true
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ./homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro  # Bluetooth
+
+  # ---------------------------------------------------------------- Local voice
+  whisper:                      # speech-to-text
+    image: rhasspy/wyoming-whisper:latest
+    container_name: whisper
+    restart: unless-stopped
+    command: --model ${WHISPER_MODEL} --language en
+    ports:
+      - "10300:10300"
+    volumes:
+      - ./whisper:/data
+
+  piper:                        # text-to-speech
+    image: rhasspy/wyoming-piper:latest
+    container_name: piper
+    restart: unless-stopped
+    command: --voice ${PIPER_VOICE}
+    ports:
+      - "10200:10200"
+    volumes:
+      - ./piper:/data
+
+  openwakeword:                 # wake word for mic satellites that stream audio
+    image: rhasspy/wyoming-openwakeword:latest
+    container_name: openwakeword
+    restart: unless-stopped
+    ports:
+      - "10400:10400"
+    volumes:
+      - ./openwakeword:/custom
+
+  # ---------------------------------------------------------------- Jellyfin
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    ports:
+      - "8096:8096"
+      - "7359:7359/udp"         # lets TV/phone apps find the server automatically
+    devices:
+      - /dev/dri:/dev/dri       # AMD GPU for hardware transcoding
+    group_add:
+      - "${RENDER_GID}"
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ./jellyfin/config:/config
+      - ./jellyfin/cache:/cache
+      - ${DATA_PATH}/media:/data/media:ro
+
+  # ---------------------------------------------------------------- Pi-hole
+  pihole:
+    image: pihole/pihole:latest
+    container_name: pihole
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "8053:80/tcp"           # admin page at http://SERVER:8053/admin
+    environment:
+      TZ: ${TZ}
+      FTLCONF_webserver_api_password: ${PIHOLE_PASSWORD}
+      FTLCONF_dns_listeningMode: all
+      FTLCONF_dns_upstreams: ${PIHOLE_UPSTREAMS}
+    volumes:
+      - ./pihole/etc:/etc/pihole
+    cap_add:
+      - SYS_NICE
+
+  # ---------------------------------------------------------------- VPN + torrents
+  # gluetun holds the NordVPN connection. qBittorrent has NO network of its
+  # own - it borrows gluetun's. If the VPN drops, torrents have no internet
+  # at all (built-in kill switch), so your real IP never leaks.
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "8085:8085"             # qBittorrent web UI (published here, not on qbittorrent)
+    environment:
+      - TZ=${TZ}
+      - VPN_SERVICE_PROVIDER=nordvpn
+      - VPN_TYPE=wireguard      # NordLynx - faster than OpenVPN
+      - WIREGUARD_PRIVATE_KEY=${NORD_WIREGUARD_KEY}
+      - SERVER_COUNTRIES=${NORD_COUNTRY}
+      - DNS_ADDRESS=1.1.1.1     # don't route the VPN's DNS through Pi-hole
+    volumes:
+      - ./gluetun:/gluetun
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      - TZ=${TZ}
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - WEBUI_PORT=8085
+    volumes:
+      - ./qbittorrent:/config
+      - ${DATA_PATH}:/data      # same /data path as Sonarr/Radarr - required for hardlinks
+
+  # ---------------------------------------------------------------- The *arrs
+  # Prowlarr  = finds releases (manages your indexers, feeds them to the others)
+  # Sonarr    = TV shows      Radarr = movies      Bazarr = subtitles
+  # Sonarr/Radarr reach qBittorrent at host "gluetun", port 8085.
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+      - PUID=${PUID}
+      - PGID=${PGID}
+    ports:
+      - "9696:9696"
+    volumes:
+      - ./prowlarr:/config
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+      - PUID=${PUID}
+      - PGID=${PGID}
+    ports:
+      - "8989:8989"
+    volumes:
+      - ./sonarr:/config
+      - ${DATA_PATH}:/data
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+      - PUID=${PUID}
+      - PGID=${PGID}
+    ports:
+      - "7878:7878"
+    volumes:
+      - ./radarr:/config
+      - ${DATA_PATH}:/data
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+      - PUID=${PUID}
+      - PGID=${PGID}
+    ports:
+      - "6767:6767"
+    volumes:
+      - ./bazarr:/config
+      - ${DATA_PATH}/media:/data/media
+
+  # ---------------------------------------------------------------- MagicMirror²
+  # Runs in server mode. The box behind the TV just displays http://SERVER:8080
+  magicmirror:
+    image: karsten13/magicmirror:latest
+    container_name: magicmirror
+    restart: unless-stopped
+    command: ["npm", "run", "server"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./magicmirror/config:/opt/magic_mirror/config
+      - ./magicmirror/modules:/opt/magic_mirror/modules
+      - ./magicmirror/css:/opt/magic_mirror/css
